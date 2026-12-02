@@ -60,7 +60,10 @@ local Misc = ns:RegisterModule("Miscellaneous", {
 
 --------------------------------------------------------------------------------
 -- Platynator aura icons: styled while Platynator builds each button, before
--- secret aura data locks it (found through a post-hook of CreateFrame).
+-- secret aura data locks it (found through a post-hook of CreateFrame). Its
+-- aura containers (Platynator 547+) make the buttons themselves: the button
+-- is found when Platynator adds its cooldown, and styled on the next frame,
+-- once its icon and border exist.
 --------------------------------------------------------------------------------
 local AURA_KINDS = { "buffs", "debuffs", "crowdControl" }
 local styledAuras = {}
@@ -81,18 +84,32 @@ local function IsNewAuraButton(button, container)
     return type(list) == "table" and list[#list] == button
 end
 
+local pendingAuras = {}
+
+local function StylePendingAuras()
+    for button in pairs(pendingAuras) do
+        pendingAuras[button] = nil
+        if not button:IsForbidden() then StyleAuraFrame(button) end
+    end
+end
+
 local function CheckAuraButton(button)
-    if button:IsForbidden() or not button.Border or styledAuras[button] then return end
+    if button:IsForbidden() or styledAuras[button] then return end
     local container = button:GetParent()
     if IsNewAuraButton(button, container) or (container and IsNewAuraButton(button, container:GetParent())) then
-        StyleAuraFrame(button)
+        if button.Border then
+            StyleAuraFrame(button)
+        else -- still being built
+            pendingAuras[button] = true
+            ns.Defer(StylePendingAuras)
+        end
     end
 end
 
 -- Forbidden parents can't be indexed: the check runs protected.
 local function OnCreateFrame(frameType, name, parent, template)
-    if frameType ~= "Frame" or name ~= nil or template ~= nil or type(parent) ~= "table" then return end
-    pcall(CheckAuraButton, parent)
+    if name ~= nil or type(parent) ~= "table" then return end
+    if (frameType == "Frame" and template == nil) or frameType == "Cooldown" then pcall(CheckAuraButton, parent) end
 end
 
 -- Buttons made before the hook (eg. after a reload).
@@ -143,31 +160,6 @@ local function HookMarkers(display)
 end
 
 --------------------------------------------------------------------------------
--- WoW Forever: Platynator keeps each aura list in a widget of the display
--- (eg. DebuffDisplay > holder.frames), with no AurasManager, and its buttons
--- aren't caught by the CreateFrame hook: the lists are checked when a
--- nameplate shows and when its auras change.
---------------------------------------------------------------------------------
-local FOREVER_AURAS = ns.ForFlavor(false, true)
-
-local function StyleAuraList(list)
-    for _, frame in ipairs(list) do
-        if not frame:IsForbidden() then StyleAuraFrame(frame) end
-    end
-end
-
-local function StyleWidgetAuras(display)
-    for _, widget in ipairs(display.widgets) do
-        if type(widget) == "table" and widget.details and widget.GetChildren and not widget:IsForbidden() then
-            for _, holder in ipairs({ widget:GetChildren() }) do
-                local list = not holder:IsForbidden() and holder.frames
-                if type(list) == "table" then StyleAuraList(list) end
-            end
-        end
-    end
-end
-
---------------------------------------------------------------------------------
 -- Displays: found among the nameplate children, once each.
 --------------------------------------------------------------------------------
 local pendingUnits, knownDisplays = {}, {}
@@ -178,9 +170,6 @@ local function RegisterDisplays(...)
         if not knownDisplays[display] and not display:IsForbidden() and display.AurasManager then
             knownDisplays[display] = true
             StyleExistingAuras(display.AurasManager)
-        elseif FOREVER_AURAS and not display:IsForbidden() and type(display.widgets) == "table" then
-            knownDisplays[display] = true
-            StyleWidgetAuras(display)
         end
         if knownDisplays[display] then HookMarkers(display) end
     end
@@ -195,9 +184,8 @@ local function UpdatePending()
 end
 
 local events = CreateFrame("Frame")
-events:SetScript("OnEvent", function(_, event, unit)
+events:SetScript("OnEvent", function(_, _, unit)
     if IsSecret(unit) or not unit then return end
-    if event == "UNIT_AURA" and not unit:find("^nameplate") then return end
     pendingUnits[unit] = true
     ns.Defer(UpdatePending)
 end)
@@ -205,7 +193,6 @@ end)
 local function SetupPlatynator()
     hooksecurefunc("CreateFrame", OnCreateFrame)
     events:RegisterEvent("NAME_PLATE_UNIT_ADDED")
-    if FOREVER_AURAS then ns.RegisterEvent(events, "UNIT_AURA") end
     for _, plate in ipairs(C_NamePlate.GetNamePlates()) do
         if not plate:IsForbidden() then RegisterDisplays(plate:GetChildren()) end
     end
@@ -474,8 +461,10 @@ end
 
 --------------------------------------------------------------------------------
 -- System notices: micro menu alerts (help tips on or pointing at a micro
--- button, or with a known alert text) closed as soon as they are shown,
--- their button flash stopped, and the ones already open closed at login.
+-- button, or with a known alert text) and the flash of the micro buttons.
+-- Only made invisible and click-through (alpha, mouse): closing them or
+-- stopping the flash with Blizzard's functions from PanzaUI's code tainted
+-- the alert state Blizzard reads when a panel opens (eg. talents in combat).
 -- Post-hooks, option read live.
 --------------------------------------------------------------------------------
 local NOTICE_TEXTS = {}
@@ -498,30 +487,45 @@ local function IsNotice(parent, info, relativeRegion)
     return IsMicroButton(parent) or IsMicroButton(relativeRegion)
 end
 
-local function HideNotice(helpTip, parent, info, relativeRegion)
-    if Misc.db.hideNotices and info and info.text and IsNotice(parent, info, relativeRegion) then
-        helpTip:Hide(parent, info.text)
+-- Help tips come from Blizzard's pool: a hidden one gets its look back when
+-- it is reused for another tip (or the option is turned off).
+local hiddenTips = {}
+
+local function SetTipShown(tip, shown)
+    tip:SetAlpha(shown and 1 or 0)
+    tip:EnableMouse(shown)
+    if tip.OkayButton then tip.OkayButton:EnableMouse(shown) end
+    if tip.CloseButton then tip.CloseButton:EnableMouse(shown) end
+    hiddenTips[tip] = not shown or nil
+end
+
+local function CheckTip(tip)
+    if Misc.db.hideNotices and tip.info and IsNotice(tip:GetParent(), tip.info, tip.relativeRegion) then
+        SetTipShown(tip, false)
+    elseif hiddenTips[tip] then
+        SetTipShown(tip, true)
     end
 end
 
-local function StopMicroPulse(button)
-    if Misc.db.hideNotices and MicroButtonPulseStop and IsMicroButton(button) then MicroButtonPulseStop(button) end
+local function CheckTips()
+    ns.ForEachActive(HelpTip.framePool, CheckTip)
 end
 
--- Help tips already open (Blizzard's pool): closed when they are notices.
-local function CloseNotice(frame)
-    if IsNotice(frame.owner or frame:GetParent(), frame.info, frame.relativeRegion) then frame:Hide() end
-end
-
-local function CloseOpenNotices()
-    if Misc.db.hideNotices and HelpTip then ns.ForEachActive(HelpTip.framePool, CloseNotice) end
+-- Flash textures of the micro buttons: kept invisible while flashing.
+local function KeepFlashHidden(texture, alpha)
+    if Misc.db.hideNotices and (IsSecret(alpha) or alpha ~= 0) then texture:SetAlpha(0) end
 end
 
 local function SetupNotices()
-    if HelpTip then ns.Hook(HelpTip, "Show", HideNotice) end
-    ns.Hook("MicroButtonPulse", StopMicroPulse)
-    CloseOpenNotices()
-    C_Timer.After(3, CloseOpenNotices) -- alerts shown during the login
+    ns.Hook(HelpTip, "Show", CheckTips)
+    CheckTips()
+    C_Timer.After(3, CheckTips) -- alerts shown during the login
+    for _, button in ipairs({ MicroMenu:GetChildren() }) do
+        for _, key in ipairs({ "FlashBorder", "FlashContent" }) do
+            local texture = button[key]
+            if texture then hooksecurefunc(texture, "SetAlpha", KeepFlashHidden) end
+        end
+    end
 end
 
 --------------------------------------------------------------------------------
@@ -683,7 +687,7 @@ function Misc:OnOptionChanged(key, value)
     elseif key == "hideErrors" then
         SetErrorMessages(value)
     elseif key == "hideNotices" then
-        if value then CloseOpenNotices() end
+        CheckTips()
     elseif key == "cursorRing" then
         SetCursorRing(value)
     end

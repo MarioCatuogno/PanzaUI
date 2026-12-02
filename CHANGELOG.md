@@ -1,3 +1,20 @@
+## 2.8-RELEASE
+
+This updates applies some fixes and update the addon for WoW Retail patch 12.1.7.
+
+### 🛠️ Core
+
+* Unit Frames - Fixed the action bar errors in combat on WoW Forever when the totems and class resources of the Player frame are hidden
+* Unit Frames - Fixed the mana bar of the rare and elite Target frame not reaching the portrait on WoW Forever, with the Refined style
+* Various - Changed the Platynator aura icons on WoW Forever to skip a check on every aura change, no longer needed
+* Various - Fixed the action bar error when opening the talents in combat with Hide Micro Menu alerts on
+* Various - Fixed some Platynator aura icons not styled by the Refined style
+
+### 📏 Various
+
+* Updated documentation to the latest UI version
+* Updated TOC file to WoW Retail 12.1.7
+
 ## 2.7-RELEASE
 
 This updates applies some fixes and many performance improvements.
